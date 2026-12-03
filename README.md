@@ -24,8 +24,8 @@ guide.show()
 
 `isGranted` is asked eight times a second while the guide shows, so it has to answer from
 the system's current state. `CGPreflightScreenCaptureAccess` does not: it answers from the
-process's memory. Ask something that does, such as whether another process's window names
-can be read.
+process's memory. `PermissionState` holds answers that do: `allowsAccessibility` and
+`allowsScreenRecording`.
 
 ## Lists
 
