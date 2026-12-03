@@ -36,8 +36,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
 
     /// - Parameters:
     ///   - list: The list the application has to be in.
-    ///   - application: The bundle to list. An executable outside any bundle has nothing to
-    ///     drag, and gets the pane alone.
+    ///   - application: The bundle to list.
     ///   - isGranted: Whether the permission is held now. It is asked eight times a second
     ///     while the guide is showing, so it has to answer from the system's current state
     ///     and cheaply.
@@ -60,7 +59,8 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     /// Whether the guide is open, on screen or waiting for System Settings to come back.
     public var isActive: Bool { panel != nil }
 
-    /// Opens System Settings at the list and docks the guide beside it. Called from a
+    /// Opens System Settings at the list and, while the permission is missing, docks the
+    /// guide beside it. Called from a
     /// click in one of the application's windows, the tile flies from the click to the
     /// guide, unless the user has asked for reduced motion.
     public func show() {
@@ -71,7 +71,9 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
         close()
         reopenCount = 0
         pane.open(list.settingsURL)
-        guard tile.bundleURL.pathExtension.lowercased() == "app" else { return }
+        // With the permission held there is nothing to lead to: the pane alone, as for an
+        // executable outside any bundle, which has nothing to drag.
+        guard !isGranted(), tile.bundleURL.pathExtension.lowercased() == "app" else { return }
 
         let panel = makePanel(form: form)
         self.panel = panel
