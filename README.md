@@ -38,8 +38,29 @@ process's memory. `PermissionState` holds answers that do: `allowsAccessibility`
 Another list is a `PrivacyList` made with its name, its `x-apple.systempreferences` URL and
 whether it takes a dragged application.
 
-## Origin
+## Credits
 
-The design and most of the measurements are those of spaceman's Accessibility guide
-(`native/permission_guide.m` in <https://github.com/anomalyco/spaceman>), written again in
-Swift for any list and any application. Its licence is in `THIRD-PARTY-NOTICES.md`.
+The flow, where an application opens System Settings at a privacy list and docks beside
+it a panel holding its own tile to drag into the list, was traced back as far as public
+sources go:
+
+- **OpenAI's Codex app, Computer Use** is the earliest appearance found: its permission
+  onboarding, released in April 2026. Who at OpenAI designed it is not public. The helper
+  inside Codex carries the name Sky (`SkyComputerUseService`), the Mac assistant of Software
+  Applications Incorporated, which OpenAI acquired in 2025, so the design may have come from
+  that team; nothing public confirms it. No application or library with this flow was found
+  from before Codex.
+- **[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow)** by jaywcjlove (MIT,
+  April 2026) is the first open-source version found, written after Codex's, and the first
+  seen with a panel that follows System Settings and a tile that flies in from the click.
+  No code of it is used here.
+- **[spaceman](https://github.com/anomalyco/spaceman)** by Kit Langton (MIT) is this
+  package's source. Its Accessibility guide (`native/permission_guide.m`, first committed in
+  August 2026 and described in its 0.1.1 release note as "a Codex-style floating guide") is
+  what was written again here in Swift, for any list and any application: the panel and
+  tile, the placement, hiding under sheets and prompts, reopening the pane, the flight, the
+  return to the application, and most of the measurements. Its licence is in
+  `THIRD-PARTY-NOTICES.md`.
+
+The idea is credited to Codex and the code to spaceman. Dropping an application's bundle on
+a privacy list to add it is macOS's own behaviour.

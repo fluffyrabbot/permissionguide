@@ -10,7 +10,9 @@ import AppKit
 /// with the permission still missing, and closes itself the moment the permission is
 /// granted. An application with a window of its own is then brought back to the front.
 ///
-/// The design, and most of the measurements, are spaceman's (`native/permission_guide.m`).
+/// The code is spaceman's Accessibility guide (`native/permission_guide.m`, Kit Langton)
+/// written again in Swift; the flow is that of the Codex app's Computer Use onboarding. See
+/// "Credits" in the readme.
 @MainActor
 public final class PermissionGuide: NSObject, NSWindowDelegate {
     /// How many times the pane is reopened after System Settings is closed under the guide.
@@ -213,7 +215,12 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     private func makePanel(form: GuideForm) -> NSPanel {
         let font = NSFont.systemFont(ofSize: 13, weight: .medium)
         let text = list.guideInstruction(forApplicationNamed: tile.name)
-        let textWidth = ceil((text as NSString).size(withAttributes: [.font: font]).width) + 66
+        let instruction = GuideLabel(labelWithString: text)
+        instruction.font = font
+        instruction.textColor = .labelColor
+        instruction.lineBreakMode = .byTruncatingTail
+        // The width the label needs, which is more than that of its text drawn bare.
+        let textWidth = ceil(instruction.fittingSize.width) + 66
         let widest = (NSScreen.main?.visibleFrame.width ?? .greatestFiniteMagnitude) - 32
         let size: NSSize
         switch form {
@@ -245,11 +252,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
         content.layer?.borderColor = NSColor(white: 0, alpha: 0.10).cgColor
 
         let rowY = form == .tile ? 76 : (size.height - 18) / 2
-        let instruction = GuideLabel(labelWithString: text)
         instruction.frame = NSRect(x: 18, y: rowY, width: size.width - 66, height: 18)
-        instruction.font = font
-        instruction.textColor = .labelColor
-        instruction.lineBreakMode = .byTruncatingTail
         content.addSubview(instruction)
 
         let closeButton = GuideCloseButton(frame: NSRect(x: size.width - 36, y: rowY - 3, width: 24, height: 24))

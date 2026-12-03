@@ -26,3 +26,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+The flow itself follows the permission onboarding of OpenAI's Codex app (Computer Use,
+April 2026), which spaceman's guide was modelled on. No code from Codex is used. See
+"Credits" in `README.md`.
