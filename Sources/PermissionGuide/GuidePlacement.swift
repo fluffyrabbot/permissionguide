@@ -4,7 +4,7 @@ import CoreGraphics
 enum GuideForm: Equatable, Sendable {
     /// The application's tile to drag, with the instruction above it.
     case tile
-    /// The instruction alone, for a list that refuses dragged applications.
+    /// The instruction alone, for a list that takes no dragged application.
     case bar
 }
 

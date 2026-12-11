@@ -1,6 +1,7 @@
 # PermissionGuide
 
-Leads the user of a macOS application to grant one Privacy & Security permission.
+Leads the user of a macOS application to grant one permission held in System Settings: a
+Privacy & Security list, or the background switches under Login Items.
 
 `PermissionGuide.show()` opens System Settings at the permission's list and docks beside it
 a small panel holding the application's tile. The user drags the tile into the list. The
@@ -11,8 +12,8 @@ from a click in one of the application's windows, the tile flies from the click 
 panel, unless Reduce Motion is on. An application with a window of its own is brought back
 to the front after the grant.
 
-For a list that refuses dragged applications the panel is a bar that says what to click
-instead.
+For a list that takes no dragged application the panel is a bar that says what to do
+instead: add the application, or switch it on where the list holds it already.
 
 ```swift
 import PermissionGuide
@@ -29,14 +30,16 @@ process's memory. `PermissionState` holds answers that do: `allowsAccessibility`
 
 ## Lists
 
-| List | Value | Takes a dragged application |
+| List | Value | What the user does |
 |---|---|---|
-| Accessibility | `.accessibility()` | Up to macOS 27.2; not from 27.3, as spaceman records it |
-| Screen & System Audio Recording | `.screenRecording()` | Yes |
-| System Audio Recording Only | `.systemAudioRecording` | Not measured |
+| Accessibility | `.accessibility()` | Drags the tile in up to macOS 27.2; adds the application from 27.3, as spaceman records it |
+| Screen & System Audio Recording | `.screenRecording()` | Drags the tile in |
+| System Audio Recording Only | `.systemAudioRecording` | Drags the tile in (not measured) |
+| Speech Recognition | `.speechRecognition` | Switches the application on, once it has asked |
+| App Background Activity (Login Items; Allow in the Background before macOS 26) | `.appBackgroundActivity()` | Switches the application on, once it has registered to open at login |
 
-Another list is a `PrivacyList` made with its name, its `x-apple.systempreferences` URL and
-whether it takes a dragged application.
+Another list is a `SettingsList` made with its name, its `x-apple.systempreferences` URL and
+its `Admission`: `.dragging`, `.adding` or `.switchingOn`.
 
 ## Credits
 

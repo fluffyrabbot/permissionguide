@@ -1,9 +1,9 @@
 import AppKit
 
-/// Leads the user to grant one Privacy & Security permission: opens System Settings at the
-/// list, and docks beside it a small panel holding the application's tile, which is dragged
-/// into the list. For a list that refuses dragged applications the panel is a bar that says
-/// what to click instead.
+/// Leads the user to grant one permission held in System Settings: opens System Settings at
+/// the list, and docks beside it a small panel holding the application's tile, which is
+/// dragged into the list. For a list that takes no dragged application the panel is a bar
+/// that says what to do instead.
 ///
 /// The panel follows System Settings, keeps out of sight while another application is in
 /// front or a sheet or system prompt is up, reopens the pane if System Settings is closed
@@ -18,7 +18,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     /// How many times the pane is reopened after System Settings is closed under the guide.
     private static let reopenLimit = 2
 
-    public let list: PrivacyList
+    public let list: SettingsList
     /// Called once when the permission is found granted while the guide is showing.
     public var onGrant: (() -> Void)?
 
@@ -43,7 +43,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     ///     while the guide is showing, so it has to answer from the system's current state
     ///     and cheaply.
     public init(
-        list: PrivacyList,
+        list: SettingsList,
         application: URL = Bundle.main.bundleURL,
         isGranted: @escaping @MainActor () -> Bool
     ) {
@@ -67,7 +67,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     /// guide, unless the user has asked for reduced motion.
     public func show() {
         let click = NSEvent.mouseLocation
-        let form: GuideForm = list.acceptsDraggedApplications ? .tile : .bar
+        let form: GuideForm = list.admission == .dragging ? .tile : .bar
         let flies = form == .tile && isInApplicationWindow(click)
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         close()

@@ -7,29 +7,51 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
     OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
 }
 
-@Suite struct PrivacyListTests {
+@Suite struct SettingsListTests {
     @Test func accessibilityIsNamedAsEachSystemNamesIt() {
-        #expect(PrivacyList.accessibility(on: version(26, 7)).name == "Accessibility")
-        #expect(PrivacyList.accessibility(on: version(27, 2)).name == "Device Control and Data Access")
-        #expect(PrivacyList.accessibility(on: version(27, 3)).name == "System & App Protection Override")
+        #expect(SettingsList.accessibility(on: version(26, 7)).name == "Accessibility")
+        #expect(SettingsList.accessibility(on: version(27, 2)).name == "Device Control and Data Access")
+        #expect(SettingsList.accessibility(on: version(27, 3)).name == "System & App Protection Override")
     }
 
     @Test func nobodyIsToldToDragIntoAListThatRefusesIt() {
-        let dragged = PrivacyList.accessibility(on: version(27, 2))
-        #expect(dragged.acceptsDraggedApplications)
+        let dragged = SettingsList.accessibility(on: version(27, 2))
+        #expect(dragged.admission == .dragging)
         #expect(dragged.instruction(forApplicationNamed: "Icecap").hasPrefix("Drag Icecap into the Device Control"))
 
-        let refused = PrivacyList.accessibility(on: version(27, 3))
-        #expect(!refused.acceptsDraggedApplications)
-        for line in [refused.instruction(forApplicationNamed: "Icecap"), refused.guideInstruction(forApplicationNamed: "Icecap")] {
-            #expect(!line.contains("Drag"))
-            #expect(line.contains("Privacy & Security notification"))
+        let refused = SettingsList.accessibility(on: version(27, 3))
+        #expect(refused.admission == .adding)
+        for list in [refused, .speechRecognition, .appBackgroundActivity()] {
+            for line in [list.instruction(forApplicationNamed: "Icecap"), list.guideInstruction(forApplicationNamed: "Icecap")] {
+                #expect(!line.contains("Drag"))
+            }
         }
+        #expect(refused.instruction(forApplicationNamed: "Icecap").contains("Privacy & Security notification"))
+    }
+
+    @Test func aListThatHoldsTheApplicationAlreadyAsksForItsSwitch() {
+        #expect(SettingsList.speechRecognition.admission == .switchingOn)
+        #expect(SettingsList.appBackgroundActivity().admission == .switchingOn)
+        #expect(
+            SettingsList.appBackgroundActivity(on: version(26, 6)).instruction(forApplicationNamed: "Icecap")
+                == "Switch on Icecap under App Background Activity in System Settings."
+        )
+        #expect(
+            SettingsList.speechRecognition.guideInstruction(forApplicationNamed: "Icecap")
+                == "Switch on Icecap under Speech Recognition"
+        )
+        #expect(SettingsList.appBackgroundActivity().settingsURL.absoluteString.hasSuffix("LoginItems-Settings.extension"))
+        #expect(SettingsList.speechRecognition.settingsURL.query == "Privacy_SpeechRecognition")
+    }
+
+    @Test func theBackgroundSwitchesTookTheirNewNameWithMacOS26() {
+        #expect(SettingsList.appBackgroundActivity(on: version(15, 7)).name == "Allow in the Background")
+        #expect(SettingsList.appBackgroundActivity(on: version(26, 0)).name == "App Background Activity")
     }
 
     @Test func screenRecordingTookItsLongerNameWithMacOS15() {
-        #expect(PrivacyList.screenRecording(on: version(14, 2)).name == "Screen Recording")
-        #expect(PrivacyList.screenRecording(on: version(15, 0)).name == "Screen & System Audio Recording")
+        #expect(SettingsList.screenRecording(on: version(14, 2)).name == "Screen Recording")
+        #expect(SettingsList.screenRecording(on: version(15, 0)).name == "Screen & System Audio Recording")
     }
 }
 
