@@ -24,13 +24,13 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
 
     private let tile: ApplicationTile
     private let isGranted: () -> Bool
-    private let pane = SettingsPane()
+    private let pane: SettingsPane
     private var panel: NSPanel?
     private var tileView: ApplicationTileView?
     private var flight: TileFlight?
-    private var timer: Timer?
-    private var returnTask: Task<Void, Never>?
-    private var returning = ReturnFromSettings()
+    private(set) var timer: Timer?
+    private(set) var returnTask: Task<Void, Never>?
+    private(set) var returning = ReturnFromSettings()
     private var hasSeenSettings = false
     private var wasMovedByUser = false
     private var isPlacing = false
@@ -42,13 +42,23 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     ///   - isGranted: Whether the permission is held now. It is asked eight times a second
     ///     while the guide is showing, so it has to answer from the system's current state
     ///     and cheaply.
-    public init(
+    public convenience init(
         list: SettingsList,
         application: URL = Bundle.main.bundleURL,
         isGranted: @escaping @MainActor () -> Bool
     ) {
+        self.init(list: list, application: application, pane: SettingsPane(), isGranted: isGranted)
+    }
+
+    init(
+        list: SettingsList,
+        application: URL,
+        pane: SettingsPane,
+        isGranted: @escaping @MainActor () -> Bool
+    ) {
         self.list = list
         tile = ApplicationTile(bundleURL: application.standardizedFileURL)
+        self.pane = pane
         self.isGranted = isGranted
     }
 
@@ -72,7 +82,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         close()
         reopenCount = 0
-        pane.open(list.settingsURL)
+        guard pane.open(list.settingsURL) else { return }
         // With the permission held there is nothing to lead to: the pane alone, as for an
         // executable outside any bundle, which has nothing to drag.
         guard !isGranted(), tile.bundleURL.pathExtension.lowercased() == "app" else { return }
@@ -92,8 +102,15 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
             }
             self.flight = flight
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.update() }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] timer in
+            let shouldInvalidate = MainActor.assumeIsolated {
+                guard let self else { return true }
+                self.update()
+                return false
+            }
+            if shouldInvalidate {
+                timer.invalidate()
+            }
         }
         update()
     }
@@ -104,6 +121,9 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
         flight?.end()
         timer?.invalidate()
         timer = nil
+        returnTask?.cancel()
+        returnTask = nil
+        returning = ReturnFromSettings()
         panel?.delegate = nil
         panel?.orderOut(nil)
         panel = nil
@@ -147,18 +167,21 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
             return
         }
 
-        let settings = Self.appKitFrame(quartzFrame)
-        let screen = NSScreen.screens.first { $0.frame.intersects(settings) } ?? NSScreen.main
         if !wasMovedByUser {
+            let screens = NSScreen.screens
+            let settings = Self.appKitFrame(quartzFrame, screens: screens)
+            let screen = screens.first { $0.frame.intersects(settings) } ?? NSScreen.main
             let origin = GuidePlacement.origin(
                 settings: settings,
                 visible: screen?.visibleFrame ?? settings,
                 panel: panel.frame.size,
                 form: tileView == nil ? .bar : .tile
             )
-            isPlacing = true
-            panel.setFrameOrigin(origin)
-            isPlacing = false
+            if panel.frame.origin != origin {
+                isPlacing = true
+                panel.setFrameOrigin(origin)
+                isPlacing = false
+            }
         }
         flight?.depart()
         isPlacing = true
@@ -180,8 +203,8 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
         NSApp.windows.contains { $0.isVisible && $0 !== panel && $0.level == .normal && $0.frame.contains(point) }
     }
 
-    private static func appKitFrame(_ quartz: CGRect) -> NSRect {
-        guard let primary = NSScreen.screens.first else { return quartz }
+    private static func appKitFrame(_ quartz: CGRect, screens: [NSScreen]) -> NSRect {
+        guard let primary = screens.first else { return quartz }
         return NSRect(
             x: quartz.minX, y: primary.frame.height - quartz.maxY,
             width: quartz.width, height: quartz.height
@@ -194,7 +217,11 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
     /// made, while System Settings is still in front.
     private func returnFromSettings() {
         guard NSApp.windows.contains(where: { $0.isVisible && $0.level == .normal }) else { return }
-        returning.noteGrant(at: ProcessInfo.processInfo.systemUptime)
+        scheduleReturn(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func scheduleReturn(at time: TimeInterval) {
+        returning.noteGrant(at: time)
         returnTask?.cancel()
         returnTask = Task { [weak self] in
             while let self, self.returning.isPending, !Task.isCancelled {
@@ -205,6 +232,7 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
                 if self.returning.shouldReturn(at: ProcessInfo.processInfo.systemUptime, focus: focus) {
                     NSApp.activate()
                 }
+                guard self.returning.isPending else { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }

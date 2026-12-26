@@ -25,8 +25,16 @@ guide.show()
 
 `isGranted` is asked eight times a second while the guide shows, so it has to answer from
 the system's current state. `CGPreflightScreenCaptureAccess` does not: it answers from the
-process's memory. `PermissionState` holds answers that do: `allowsAccessibility` and
-`allowsScreenRecording`.
+process's memory and misses both live grants and live revocations. `PermissionState` holds
+answers that do: `allowsAccessibility` and `allowsScreenRecording`.
+
+Because `allowsScreenRecording` checks whether the window server discloses the title of an
+on-screen layer-0 window belonging to another application (`.optionOnScreenOnly`), it
+returns `false` when no other application has a titled window on the current Space—for
+example, on an empty Space—even if Screen Recording is already granted. Since `show()`
+evaluates `isGranted()` before System Settings finishes opening asynchronously, calling
+`show()` on an empty Space can briefly show the guide before dismissing itself and calling
+`onGrant` once System Settings appears.
 
 ## Lists
 
@@ -39,7 +47,10 @@ process's memory. `PermissionState` holds answers that do: `allowsAccessibility`
 | App Background Activity (Login Items; Allow in the Background before macOS 26) | `.appBackgroundActivity()` | Switches the application on, once it has registered to open at login |
 
 Another list is a `SettingsList` made with its name, its `x-apple.systempreferences` URL and
-its `Admission`: `.dragging`, `.adding` or `.switchingOn`.
+its `Admission`: `.dragging`, `.adding` or `.switchingOn`. Custom URLs must use the
+`x-apple.systempreferences` scheme (`SettingsList.isValidSettingsURL(_:)` /
+`hasValidSettingsURL`); non-`x-apple.systempreferences` URLs are rejected when opening System
+Settings.
 
 ## Credits
 

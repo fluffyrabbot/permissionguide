@@ -16,9 +16,13 @@ public struct SettingsList: Equatable, Sendable {
         case switchingOn
     }
 
+    /// The URL scheme required for System Settings panes.
+    public static let settingsURLScheme = "x-apple.systempreferences"
+
     /// The name System Settings shows for the list.
     public let name: String
-    /// Opens System Settings at the list.
+    /// Opens System Settings at the list. Non-`x-apple.systempreferences` URLs are rejected
+    /// when opening System Settings.
     public let settingsURL: URL
     public let admission: Admission
 
@@ -26,6 +30,16 @@ public struct SettingsList: Equatable, Sendable {
         self.name = name
         self.settingsURL = settingsURL
         self.admission = admission
+    }
+
+    /// Whether `url` uses the System Settings URL scheme (`x-apple.systempreferences`).
+    public static func isValidSettingsURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == settingsURLScheme
+    }
+
+    /// Whether `settingsURL` uses the `x-apple.systempreferences` scheme.
+    public var hasValidSettingsURL: Bool {
+        Self.isValidSettingsURL(settingsURL)
     }
 
     /// Accessibility. macOS 27.0 renamed the list to Device Control and Data Access; macOS

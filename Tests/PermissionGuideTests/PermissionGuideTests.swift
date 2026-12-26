@@ -1,5 +1,7 @@
+import AppKit
 import CoreGraphics
 import Foundation
+import QuartzCore
 import Testing
 @testable import PermissionGuide
 
@@ -53,6 +55,32 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
         #expect(SettingsList.screenRecording(on: version(14, 2)).name == "Screen Recording")
         #expect(SettingsList.screenRecording(on: version(15, 0)).name == "Screen & System Audio Recording")
     }
+
+    @Test func onlySystemPreferencesURLsValidate() {
+        for list in [
+            SettingsList.accessibility(),
+            SettingsList.screenRecording(),
+            .systemAudioRecording,
+            .speechRecognition,
+            SettingsList.appBackgroundActivity(),
+        ] {
+            #expect(list.hasValidSettingsURL)
+        }
+        let uppercased = URL(string: "X-APPLE.SYSTEMPREFERENCES:com.apple.LoginItems-Settings.extension")!
+        #expect(SettingsList.isValidSettingsURL(uppercased))
+        #expect(SettingsList(name: "Custom", settingsURL: uppercased, admission: .switchingOn).hasValidSettingsURL)
+
+        for raw in [
+            "https://example.com",
+            "file:///System/Applications/Calculator.app",
+            "javascript:alert(1)",
+            "ssh://example.com",
+        ] {
+            let url = URL(string: raw)!
+            #expect(!SettingsList.isValidSettingsURL(url))
+            #expect(!SettingsList(name: "Bad", settingsURL: url, admission: .dragging).hasValidSettingsURL)
+        }
+    }
 }
 
 @Suite struct GuidePlacementTests {
@@ -105,6 +133,16 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
                 )
             }
         }
+    }
+
+    @Test func smallSettingsHeightClampsConfirmationBandSafely() {
+        // Guard against removing min(confirmationBandHeight, settings.height) (rejected PG-15).
+        let visible = CGRect(x: 0, y: 0, width: 1000, height: 100)
+        let settings = CGRect(x: 100, y: 10, width: 700, height: 80)
+        #expect(settings.height < GuidePlacement.confirmationBandHeight)
+        let origin = GuidePlacement.origin(settings: settings, visible: visible, panel: bar, form: .bar)
+        let maxY = visible.maxY - bar.height - GuidePlacement.edgeMargin
+        #expect(origin.y == maxY)
     }
 }
 
@@ -197,5 +235,283 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
         returning.noteGrant(at: 0)
         #expect(asked(&returning, 0, inApplication) == false)
         #expect(!returning.isPending)
+    }
+}
+
+@MainActor
+@Suite struct SystemSettingsIdentityTests {
+    @Test func genuineBundleURLMatchesOnlySystemSettingsPath() {
+        #expect(SystemSettings.isGenuineBundleURL(SystemSettings.applicationURL))
+        #expect(SystemSettings.isGenuineBundleURL(URL(fileURLWithPath: "/System/Applications/System Settings.app/")))
+        #expect(!SystemSettings.isGenuineBundleURL(nil))
+        #expect(!SystemSettings.isGenuineBundleURL(URL(fileURLWithPath: "/Applications/System Settings.app")))
+        #expect(!SystemSettings.isGenuineBundleURL(URL(fileURLWithPath: "/tmp/System Settings.app")))
+        #expect(!SystemSettings.isGenuineBundleURL(URL(string: "https://example.com")))
+    }
+
+    @Test func appleSignatureChecksRejectNonSystemProcessesAndBundles() {
+        #expect(SystemSettings.hasValidAppleSignature(bundleURL: SystemSettings.applicationURL))
+        #expect(!SystemSettings.hasValidAppleSignature(bundleURL: FileManager.default.temporaryDirectory))
+        #expect(!SystemSettings.hasValidAppleSignature(processIdentifier: ProcessInfo.processInfo.processIdentifier))
+    }
+
+    @Test func spoofedSystemSettingsOwnerNameIsClassifiedAsOther() {
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 4242, ownerName: "System Settings", settingsProcessIdentifier: 4242)
+                == .systemSettings
+        )
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 9999, ownerName: "System Settings", settingsProcessIdentifier: 4242)
+                == .other
+        )
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 9999, ownerName: "System Settings", settingsProcessIdentifier: nil)
+                == .other
+        )
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 100, ownerName: "SecurityAgent", settingsProcessIdentifier: 4242)
+                == .systemPrompt
+        )
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 101, ownerName: "Dock", settingsProcessIdentifier: 4242)
+                == .screenFurniture
+        )
+        #expect(
+            SystemSettings.classifyOwner(processIdentifier: 102, ownerName: "ExampleApp", settingsProcessIdentifier: 4242)
+                == .other
+        )
+
+        let spoofedFrame = CGRect(x: 300, y: 100, width: 720, height: 620)
+        let spoofed = ObservedWindow(
+            processIdentifier: 9999,
+            layer: 0,
+            alpha: 1,
+            frame: spoofedFrame,
+            owner: SystemSettings.classifyOwner(
+                processIdentifier: 9999,
+                ownerName: "System Settings",
+                settingsProcessIdentifier: 4242
+            )
+        )
+        let alone = SettingsWindows(windows: [spoofed], ownProcessIdentifier: 1, modalPanelLayer: 8)
+        #expect(alone.settingsFrame == nil)
+
+        let genuine = ObservedWindow(processIdentifier: 4242, layer: 0, alpha: 1, frame: spoofedFrame, owner: .systemSettings)
+        let overlapped = SettingsWindows(windows: [spoofed, genuine], ownProcessIdentifier: 1, modalPanelLayer: 8)
+        #expect(overlapped.hasSheetOrPrompt)
+    }
+
+    @Test func liveWindowsSnapshotRunsSafely() {
+        _ = SystemSettings.windows()
+    }
+}
+
+@MainActor
+@Suite struct SettingsPaneTests {
+    private let validURL = SettingsList.speechRecognition.settingsURL
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 {
+            if condition() { return }
+            await Task.yield()
+        }
+    }
+
+    @Test func invalidURLFailsClosedWithoutOpeningOrTerminating() {
+        var opened: [URL] = []
+        var terminated = 0
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { .current },
+            terminate: { _ in terminated += 1 },
+            hasWindowOnScreen: { false },
+            hasWindowAnywhere: { true },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { _ in }
+        ))
+
+        #expect(!pane.open(URL(string: "https://example.com")!))
+        #expect(!pane.open(URL(string: "file:///etc/passwd")!))
+        #expect(opened.isEmpty)
+        #expect(terminated == 0)
+    }
+
+    @Test func coldStartLoopBreaksPromptlyAndRetriesAt350And850ms() async {
+        var checks = 0
+        var sleeps: [Duration] = []
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: {
+                checks += 1
+                return checks >= 2
+            },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { sleeps.append($0) }
+        ))
+
+        #expect(pane.open(validURL))
+        await waitUntil { opened.count == 3 }
+        #expect(checks == 3)
+        #expect(sleeps == [.milliseconds(100), .milliseconds(350), .milliseconds(850)])
+        #expect(opened == [validURL, validURL, validURL])
+    }
+
+    @Test func coldStartDoesNotRetryWhenWindowNeverAppears() async {
+        var checks = 0
+        var sleeps: [Duration] = []
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: {
+                checks += 1
+                return false
+            },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { sleeps.append($0) }
+        ))
+
+        #expect(pane.open(validURL))
+        await waitUntil { checks == 101 }
+        #expect(sleeps.count == 100)
+        #expect(opened == [validURL])
+    }
+
+    @Test func cancelStopsColdStartPollingPromptly() async {
+        var checks = 0
+        var opened: [URL] = []
+        var pane: SettingsPane?
+        pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: {
+                checks += 1
+                return false
+            },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { _ in
+                if checks == 1 { pane?.cancel() }
+                await Task.yield()
+            }
+        ))
+
+        #expect(pane?.open(validURL) == true)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(checks == 1)
+        #expect(opened == [validURL])
+    }
+
+    @Test func terminateLoopBreaksPromptlyAndReopensWithoutSecondQuit() async {
+        var isTerminatedChecks = 0
+        var terminated = 0
+        var sleeps: [Duration] = []
+        var opened: [URL] = []
+        var hasExited = false
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { hasExited ? nil : .current },
+            isTerminated: { _ in
+                isTerminatedChecks += 1
+                return isTerminatedChecks >= 2
+            },
+            terminate: { _ in terminated += 1 },
+            hasWindowOnScreen: { isTerminatedChecks >= 2 },
+            hasWindowAnywhere: { true },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { duration in
+                sleeps.append(duration)
+                if duration == .milliseconds(50) { hasExited = true }
+            }
+        ))
+
+        #expect(pane.open(validURL))
+        await waitUntil { opened.count == 3 }
+        #expect(terminated == 1)
+        #expect(isTerminatedChecks == 2)
+        #expect(sleeps == [.milliseconds(50), .milliseconds(350), .milliseconds(850)])
+    }
+}
+
+@MainActor
+@Suite struct LifecycleTests {
+    private var fakeAppURL: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("PermissionGuideTest.app")
+    }
+
+    @Test func closeCancelsReturnTaskAndResetsReturningState() {
+        let guide = PermissionGuide(list: .speechRecognition, application: fakeAppURL) { false }
+        guide.scheduleReturn(at: ProcessInfo.processInfo.systemUptime)
+        let pendingTask = guide.returnTask
+        #expect(pendingTask != nil)
+        #expect(guide.returning.isPending)
+
+        guide.close()
+        #expect(pendingTask?.isCancelled == true)
+        #expect(guide.returnTask == nil)
+        #expect(!guide.returning.isPending)
+    }
+
+    @Test func permissionGuideTimerInvalidatesItselfAfterDeallocation() {
+        var opened = 0
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { .current },
+            hasWindowOnScreen: { true },
+            canOpenSystemSettings: { true },
+            openURL: { _ in opened += 1 },
+            sleep: { _ in }
+        ))
+
+        var leakedTimer: Timer?
+        weak var weakGuide: PermissionGuide?
+        autoreleasepool {
+            let guide = PermissionGuide(list: .speechRecognition, application: fakeAppURL, pane: pane) { false }
+            weakGuide = guide
+            guide.show()
+            leakedTimer = guide.timer
+            #expect(leakedTimer?.isValid == true)
+        }
+        defer { leakedTimer?.invalidate() }
+        #expect(opened == 1)
+        #expect(weakGuide == nil)
+        leakedTimer?.fire()
+        #expect(leakedTimer?.isValid == false)
+    }
+
+    @Test func tileFlightTimerInvalidatesItselfAfterDeallocation() {
+        let tile = ApplicationTile(bundleURL: fakeAppURL)
+        var leakedTimer: Timer?
+        weak var weakFlight: TileFlight?
+        autoreleasepool {
+            let flight = TileFlight(tile: tile, size: NSSize(width: 200, height: 44), from: NSPoint(x: 100, y: 100))
+            weakFlight = flight
+            leakedTimer = flight.timer
+            #expect(leakedTimer?.isValid == true)
+        }
+        defer { leakedTimer?.invalidate() }
+        #expect(weakFlight == nil)
+        leakedTimer?.fire()
+        #expect(leakedTimer?.isValid == false)
+    }
+
+    @Test func tileFlightParksLiftTimerAndRearmsOnDepart() {
+        let tile = ApplicationTile(bundleURL: fakeAppURL)
+        let flight = TileFlight(tile: tile, size: NSSize(width: 200, height: 44), from: NSPoint(x: 100, y: 100))
+        defer { flight.end() }
+
+        let base = CACurrentMediaTime()
+        flight.step(at: base + 0.25)
+        #expect(flight.isLiftSettled)
+        let parkedInterval = flight.timer?.fireDate.timeIntervalSinceNow ?? 0
+        #expect(parkedInterval > 2.5)
+
+        flight.depart()
+        #expect(!flight.isLiftSettled)
+        let rearmedInterval = flight.timer?.fireDate.timeIntervalSinceNow ?? .infinity
+        #expect(rearmedInterval < 0.2)
+
+        flight.end()
+        #expect(flight.timer == nil)
     }
 }

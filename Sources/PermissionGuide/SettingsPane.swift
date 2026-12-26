@@ -3,56 +3,115 @@ import AppKit
 /// Opens a pane of System Settings and sees that it is the pane shown.
 @MainActor
 final class SettingsPane {
+    struct Dependencies {
+        var runningApplication: @MainActor () -> NSRunningApplication? = { SystemSettings.runningApplication }
+        var isTerminated: @MainActor (NSRunningApplication) -> Bool = { $0.isTerminated }
+        var terminate: @MainActor (NSRunningApplication) -> Void = { $0.terminate() }
+        var hasWindowOnScreen: @MainActor () -> Bool = { SystemSettings.hasWindowOnScreen }
+        var hasWindowAnywhere: @MainActor () -> Bool = { SystemSettings.hasWindowAnywhere }
+        var canOpenSystemSettings: @MainActor () -> Bool = {
+            SystemSettings.hasValidAppleSignature(bundleURL: SystemSettings.applicationURL)
+        }
+        var openURL: @MainActor (URL) -> Void = { url in
+            guard SettingsList.isValidSettingsURL(url),
+                  SystemSettings.hasValidAppleSignature(bundleURL: SystemSettings.applicationURL)
+            else { return }
+            NSWorkspace.shared.open(
+                [url],
+                withApplicationAt: SystemSettings.applicationURL,
+                configuration: NSWorkspace.OpenConfiguration()
+            ) { application, error in
+                guard error == nil, let application else { return }
+                Task { @MainActor in
+                    SystemSettings.recordVerifiedApplication(application)
+                }
+            }
+        }
+        var sleep: @MainActor (Duration) async -> Void = { duration in
+            try? await Task.sleep(for: duration)
+        }
+    }
+
+    private let dependencies: Dependencies
     /// Raised by every request and every cancellation, so that an older request's retries
     /// stand down.
     private var request = 0
+    private var task: Task<Void, Never>?
+
+    init(dependencies: Dependencies = Dependencies()) {
+        self.dependencies = dependencies
+    }
 
     func cancel() {
         request += 1
+        task?.cancel()
+        task = nil
     }
 
     /// Opens System Settings at `url`.
+    ///
+    /// Returns `false` and takes no action if `url` does not use the
+    /// `x-apple.systempreferences` scheme or the system System Settings bundle fails
+    /// verification.
     ///
     /// A System Settings that is not running drops the pane in the URL while it restores
     /// the pane it showed last, so after a cold start the URL goes again once its window is
     /// up and settled. A System Settings whose window was left on another Space would pull
     /// the whole screen there, away from the application asking, so it is quit and opened
     /// afresh on this Space.
-    func open(_ url: URL) {
+    @discardableResult
+    func open(_ url: URL) -> Bool {
         open(url, mayQuit: true)
     }
 
-    private func open(_ url: URL, mayQuit: Bool) {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: SystemSettings.bundleIdentifier)
-        let isCold = running.isEmpty
-        request += 1
-        let request = request
+    @discardableResult
+    private func open(_ url: URL, mayQuit: Bool) -> Bool {
+        cancel()
+        guard SettingsList.isValidSettingsURL(url), dependencies.canOpenSystemSettings() else {
+            return false
+        }
+        let settings = dependencies.runningApplication()
+        let isCold = settings == nil
+        let request = self.request
 
-        if mayQuit, let settings = running.first,
-           !SystemSettings.hasWindowOnScreen, SystemSettings.hasWindowAnywhere {
-            settings.terminate()
-            Task { [weak self] in
-                for _ in 0..<40 where !settings.isTerminated {
-                    try? await Task.sleep(for: .milliseconds(50))
+        if mayQuit, let settings,
+           !dependencies.hasWindowOnScreen(), dependencies.hasWindowAnywhere() {
+            dependencies.terminate(settings)
+            task = Task { [weak self, dependencies] in
+                for _ in 0..<40 {
+                    guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
+                        return
+                    }
+                    if dependencies.isTerminated(settings) { break }
+                    await dependencies.sleep(.milliseconds(50))
                 }
-                guard let self, request == self.request else { return }
+                guard !Task.isCancelled, let self, request == self.request else { return }
                 self.open(url, mayQuit: false)
             }
-            return
+            return true
         }
 
-        NSWorkspace.shared.open(url)
-        guard isCold else { return }
-        Task { [weak self] in
-            for _ in 0..<100 where !SystemSettings.hasWindowOnScreen {
-                try? await Task.sleep(for: .milliseconds(100))
+        dependencies.openURL(url)
+        guard isCold else { return true }
+        task = Task { [weak self, dependencies] in
+            for _ in 0..<100 {
+                guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
+                    return
+                }
+                if dependencies.hasWindowOnScreen() { break }
+                await dependencies.sleep(.milliseconds(100))
             }
-            guard SystemSettings.hasWindowOnScreen else { return }
+            guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest,
+                  dependencies.hasWindowOnScreen()
+            else { return }
             for delay in [350, 850] {
-                try? await Task.sleep(for: .milliseconds(delay))
-                guard let self, request == self.request else { return }
-                NSWorkspace.shared.open(url)
+                await dependencies.sleep(.milliseconds(delay))
+                guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
+                    return
+                }
+                dependencies.openURL(url)
             }
         }
+        return true
     }
 }

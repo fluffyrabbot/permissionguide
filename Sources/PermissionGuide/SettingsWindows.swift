@@ -1,4 +1,5 @@
 import AppKit
+import Security
 
 /// A window on screen, as far as the guide needs to know it.
 struct ObservedWindow: Equatable, Sendable {
@@ -74,7 +75,11 @@ struct SettingsWindows: Equatable, Sendable {
 @MainActor
 enum SystemSettings {
     static let bundleIdentifier = "com.apple.systempreferences"
+    static let applicationPath = "/System/Applications/System Settings.app"
+    static let applicationURL = URL(fileURLWithPath: applicationPath)
 
+    private static let signingRequirementString =
+        "identifier \"\(bundleIdentifier)\" and anchor apple" as CFString
     private static let promptOwners: Set<String> = [
         "SecurityAgent", "CoreServicesUIAgent", "LocalAuthenticationUIAgent",
         "UniversalAccessAuthWarn", "Open and Save Panel Service", "UserNotificationCenter",
@@ -82,20 +87,105 @@ enum SystemSettings {
     private static let furnitureOwners: Set<String> = [
         "Window Server", "Dock", "Control Center", "SystemUIServer", "Notification Center",
     ]
+    private static var verifiedApplication: NSRunningApplication?
+
+    static var runningApplication: NSRunningApplication? {
+        if let app = verifiedApplication {
+            if !app.isTerminated, isGenuineBundleURL(app.bundleURL) {
+                return app
+            }
+            verifiedApplication = nil
+        }
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
+            if recordVerifiedApplication(app) {
+                return app
+            }
+        }
+        return nil
+    }
 
     static var processIdentifier: pid_t? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first?.processIdentifier
+        runningApplication?.processIdentifier
     }
 
     static var isFrontmost: Bool {
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
+        guard let processIdentifier,
+              let frontmost = NSWorkspace.shared.frontmostApplication
+        else { return false }
+        return frontmost.processIdentifier == processIdentifier
+    }
+
+    /// Whether `url` points to the genuine System Settings bundle path.
+    static func isGenuineBundleURL(_ url: URL?, expected: URL = applicationURL) -> Bool {
+        guard let url, url.isFileURL else { return false }
+        let expectedPath = expected.standardizedFileURL.path
+        if url.path == expectedPath { return true }
+        return url.resolvingSymlinksInPath().standardizedFileURL.path
+            == expected.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    static func hasValidAppleSignature(processIdentifier pid: pid_t) -> Bool {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(signingRequirementString, [], &requirement) == errSecSuccess,
+              let requirement
+        else { return false }
+        var code: SecCode?
+        let attributes = [kSecGuestAttributePid: pid] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+              let code
+        else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
+    static func hasValidAppleSignature(bundleURL url: URL) -> Bool {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(signingRequirementString, [], &requirement) == errSecSuccess,
+              let requirement
+        else { return false }
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess,
+              let staticCode
+        else { return false }
+        return SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess
+    }
+
+    @discardableResult
+    static func recordVerifiedApplication(_ app: NSRunningApplication) -> Bool {
+        guard !app.isTerminated,
+              app.bundleIdentifier == bundleIdentifier,
+              isGenuineBundleURL(app.bundleURL),
+              hasValidAppleSignature(processIdentifier: app.processIdentifier)
+        else { return false }
+        verifiedApplication = app
+        return true
+    }
+
+    static func classifyOwner(
+        processIdentifier owner: Int32,
+        ownerName name: String,
+        settingsProcessIdentifier settings: pid_t?
+    ) -> ObservedWindow.Owner {
+        if let settings, owner == settings {
+            return .systemSettings
+        }
+        if promptOwners.contains(name) {
+            return .systemPrompt
+        }
+        if furnitureOwners.contains(name) {
+            return .screenFurniture
+        }
+        return .other
     }
 
     /// Whether System Settings has a window on screen, on this Space.
     static var hasWindowOnScreen: Bool {
         guard let processIdentifier else { return false }
-        return windowList(.optionOnScreenOnly).contains {
-            $0.processIdentifier == processIdentifier && $0.layer == 0
+        return rawWindowList(.optionOnScreenOnly).contains { entry in
+            guard entry[kCGWindowOwnerPID as String] as? Int32 == processIdentifier,
+                  (entry[kCGWindowLayer as String] as? Int ?? 0) == 0,
+                  windowFrame(in: entry) != nil
+            else { return false }
+            return true
         }
     }
 
@@ -103,48 +193,53 @@ enum SystemSettings {
     /// included, as against having been closed.
     static var hasWindowAnywhere: Bool {
         guard let processIdentifier else { return false }
-        return windowList(.optionAll).contains {
-            $0.processIdentifier == processIdentifier && $0.layer == 0
-                && $0.frame.width >= 300 && $0.frame.height >= 200
+        return rawWindowList(.optionAll).contains { entry in
+            guard entry[kCGWindowOwnerPID as String] as? Int32 == processIdentifier,
+                  (entry[kCGWindowLayer as String] as? Int ?? 0) == 0,
+                  let frame = windowFrame(in: entry)
+            else { return false }
+            return frame.width >= 300 && frame.height >= 200
         }
     }
 
     /// The windows on screen read for the guide. Frames are in Quartz coordinates.
     static func windows() -> SettingsWindows {
-        SettingsWindows(
-            windows: windowList(.optionOnScreenOnly),
+        let settings = processIdentifier
+        let observed: [ObservedWindow] = rawWindowList(.optionOnScreenOnly).compactMap { entry in
+            let alpha = entry[kCGWindowAlpha as String] as? Double ?? 1
+            guard alpha > 0.01,
+                  let frame = windowFrame(in: entry),
+                  frame.width >= 100, frame.height >= 60,
+                  let owner = entry[kCGWindowOwnerPID as String] as? Int32
+            else { return nil }
+            let name = entry[kCGWindowOwnerName as String] as? String ?? ""
+            let kind = classifyOwner(
+                processIdentifier: owner,
+                ownerName: name,
+                settingsProcessIdentifier: settings
+            )
+            return ObservedWindow(
+                processIdentifier: owner,
+                layer: entry[kCGWindowLayer as String] as? Int ?? 0,
+                alpha: alpha,
+                frame: frame,
+                owner: kind
+            )
+        }
+        return SettingsWindows(
+            windows: observed,
             ownProcessIdentifier: ProcessInfo.processInfo.processIdentifier,
             modalPanelLayer: Int(CGWindowLevelForKey(.modalPanelWindow))
         )
     }
 
-    private static func windowList(_ option: CGWindowListOption) -> [ObservedWindow] {
-        let settings = processIdentifier
+    private static func rawWindowList(_ option: CGWindowListOption) -> [[String: Any]] {
         let list = CGWindowListCopyWindowInfo([option, .excludeDesktopElements], kCGNullWindowID)
-        guard let entries = list as? [[String: Any]] else { return [] }
-        return entries.compactMap { entry in
-            guard let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
-                  let owner = entry[kCGWindowOwnerPID as String] as? Int32
-            else { return nil }
-            let name = entry[kCGWindowOwnerName as String] as? String ?? ""
-            let kind: ObservedWindow.Owner
-            if owner == settings || name == "System Settings" {
-                kind = .systemSettings
-            } else if promptOwners.contains(name) {
-                kind = .systemPrompt
-            } else if furnitureOwners.contains(name) {
-                kind = .screenFurniture
-            } else {
-                kind = .other
-            }
-            return ObservedWindow(
-                processIdentifier: owner,
-                layer: entry[kCGWindowLayer as String] as? Int ?? 0,
-                alpha: entry[kCGWindowAlpha as String] as? Double ?? 1,
-                frame: frame,
-                owner: kind
-            )
-        }
+        return list as? [[String: Any]] ?? []
+    }
+
+    private static func windowFrame(in entry: [String: Any]) -> CGRect? {
+        guard let bounds = entry[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds)
     }
 }

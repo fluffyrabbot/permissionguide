@@ -6,6 +6,7 @@ import QuartzCore
 /// its place in the guide, so that the eye follows it to System Settings.
 @MainActor
 final class TileFlight {
+    private static let frameInterval: TimeInterval = 1.0 / 120
     private static let padding: CGFloat = 40
     private static let liftDuration: CFTimeInterval = 0.18
     private static let flightDuration: CFTimeInterval = 0.62
@@ -17,7 +18,8 @@ final class TileFlight {
     private let origin: NSPoint
     private let shownTime = CACurrentMediaTime()
     private var departureTime: CFTimeInterval?
-    private var timer: Timer?
+    private(set) var isLiftSettled = false
+    private(set) var timer: Timer?
 
     /// Where the tile lands, in screen coordinates.
     var destination: () -> NSPoint = { .zero }
@@ -63,8 +65,15 @@ final class TileFlight {
 
         place(centre: origin, scale: 0.7, blur: 4, opacity: 0)
         panel.orderFrontRegardless()
-        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.step() }
+        let timer = Timer(timeInterval: Self.frameInterval, repeats: true) { [weak self] timer in
+            let shouldInvalidate = MainActor.assumeIsolated {
+                guard let self else { return true }
+                self.step()
+                return false
+            }
+            if shouldInvalidate {
+                timer.invalidate()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -72,7 +81,13 @@ final class TileFlight {
 
     /// The guide is in place: the tile leaves for it, if it has not already.
     func depart() {
-        if departureTime == nil { departureTime = CACurrentMediaTime() }
+        if departureTime == nil {
+            departureTime = CACurrentMediaTime()
+            if isLiftSettled {
+                isLiftSettled = false
+                timer?.fireDate = Date()
+            }
+        }
         panel.orderFrontRegardless()
     }
 
@@ -85,14 +100,27 @@ final class TileFlight {
     }
 
     private func step() {
-        let now = CACurrentMediaTime()
+        step(at: CACurrentMediaTime())
+    }
+
+    func step(at now: CFTimeInterval) {
         guard let departureTime else {
             // Lifted out of the window, waiting for System Settings to open.
-            if now - shownTime > Self.patience {
+            let elapsed = now - shownTime
+            if elapsed >= Self.patience {
                 end()
                 return
             }
-            let t = Self.easeOutCubic(Self.unit((now - shownTime) / Self.liftDuration))
+            let rawProgress = elapsed / Self.liftDuration
+            if rawProgress >= 1 {
+                if !isLiftSettled {
+                    isLiftSettled = true
+                    place(centre: NSPoint(x: origin.x, y: origin.y + 12), scale: 0.8, blur: 0, opacity: 1)
+                }
+                timer?.fireDate = Date(timeIntervalSinceNow: Self.patience - elapsed)
+                return
+            }
+            let t = Self.easeOutCubic(Self.unit(rawProgress))
             place(centre: NSPoint(x: origin.x, y: origin.y + 12 * t), scale: 0.7 + 0.1 * t, blur: 4 * (1 - t), opacity: t)
             return
         }
