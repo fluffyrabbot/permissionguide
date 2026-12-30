@@ -336,6 +336,67 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
         #expect(terminated == 0)
     }
 
+    @Test func rejectedURLLeavesPendingColdStartRunning() async {
+        var isWindowUp = false
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: { isWindowUp },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { _ in }
+        ))
+
+        #expect(pane.open(validURL))
+        #expect(!pane.open(URL(string: "https://example.com")!))
+        isWindowUp = true
+        await waitUntil { opened.count == 3 }
+        #expect(opened == [validURL, validURL, validURL])
+    }
+
+    @Test func failedVerificationLeavesPendingReopenRunning() async {
+        var canOpen = true
+        var hasExited = false
+        var terminated = 0
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { hasExited ? nil : .current },
+            isTerminated: { _ in hasExited },
+            terminate: { _ in terminated += 1 },
+            hasWindowOnScreen: { hasExited },
+            hasWindowAnywhere: { true },
+            canOpenSystemSettings: { canOpen },
+            openURL: { opened.append($0) },
+            sleep: { _ in }
+        ))
+
+        #expect(pane.open(validURL))
+        canOpen = false
+        #expect(!pane.open(validURL))
+        canOpen = true
+        hasExited = true
+        await waitUntil { opened.count == 3 }
+        #expect(terminated == 1)
+        #expect(opened == [validURL, validURL, validURL])
+    }
+
+    @Test func acceptedRequestSupersedesPendingRequest() async {
+        let secondURL = SettingsList.systemAudioRecording.settingsURL
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: { true },
+            canOpenSystemSettings: { true },
+            openURL: { opened.append($0) },
+            sleep: { _ in }
+        ))
+
+        #expect(pane.open(validURL))
+        #expect(pane.open(secondURL))
+        await waitUntil { opened.count == 4 }
+        #expect(opened == [validURL, secondURL, secondURL, secondURL])
+    }
+
     @Test func coldStartLoopBreaksPromptlyAndRetriesAt350And850ms() async {
         var checks = 0
         var sleeps: [Duration] = []

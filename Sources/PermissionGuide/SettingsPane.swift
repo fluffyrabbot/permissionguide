@@ -33,8 +33,8 @@ final class SettingsPane {
     }
 
     private let dependencies: Dependencies
-    /// Raised by every request and every cancellation, so that an older request's retries
-    /// stand down.
+    /// Raised by every accepted request and every cancellation, so that an older request's
+    /// retries stand down.
     private var request = 0
     private var task: Task<Void, Never>?
 
@@ -66,10 +66,10 @@ final class SettingsPane {
 
     @discardableResult
     private func open(_ url: URL, mayQuit: Bool) -> Bool {
-        cancel()
         guard SettingsList.isValidSettingsURL(url), dependencies.canOpenSystemSettings() else {
             return false
         }
+        cancel()
         let settings = dependencies.runningApplication()
         let isCold = settings == nil
         let request = self.request
