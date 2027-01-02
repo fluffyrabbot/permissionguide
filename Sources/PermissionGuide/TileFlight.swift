@@ -81,6 +81,7 @@ final class TileFlight {
 
     /// The guide is in place: the tile leaves for it, if it has not already.
     func depart() {
+        guard timer != nil else { return }
         if departureTime == nil {
             departureTime = CACurrentMediaTime()
             if isLiftSettled {

@@ -36,6 +36,7 @@ final class SettingsPane {
     /// Raised by every accepted request and every cancellation, so that an older request's
     /// retries stand down.
     private var request = 0
+    private var isOpenActive = false
     private var task: Task<Void, Never>?
 
     init(dependencies: Dependencies = Dependencies()) {
@@ -44,6 +45,7 @@ final class SettingsPane {
 
     func cancel() {
         request += 1
+        isOpenActive = false
         task?.cancel()
         task = nil
     }
@@ -70,6 +72,7 @@ final class SettingsPane {
             return false
         }
         cancel()
+        isOpenActive = true
         let settings = dependencies.runningApplication()
         let isCold = settings == nil
         let request = self.request
@@ -77,6 +80,7 @@ final class SettingsPane {
         if mayQuit, let settings,
            !dependencies.hasWindowOnScreen(), dependencies.hasWindowAnywhere() {
             dependencies.terminate(settings)
+            guard request == self.request else { return isOpenActive }
             task = Task { [weak self, dependencies] in
                 for _ in 0..<40 {
                     guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
@@ -92,7 +96,7 @@ final class SettingsPane {
         }
 
         dependencies.openURL(url)
-        guard isCold else { return true }
+        guard isCold, request == self.request else { return isOpenActive }
         task = Task { [weak self, dependencies] in
             for _ in 0..<100 {
                 guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
@@ -109,6 +113,7 @@ final class SettingsPane {
                 guard !Task.isCancelled, let currentRequest = self?.request, request == currentRequest else {
                     return
                 }
+                guard dependencies.canOpenSystemSettings() else { return }
                 dependencies.openURL(url)
             }
         }

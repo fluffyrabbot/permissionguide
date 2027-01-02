@@ -138,6 +138,7 @@ enum SystemSettings {
     }
 
     static func hasValidAppleSignature(bundleURL url: URL) -> Bool {
+        guard url.isFileURL else { return false }
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(signingRequirementString, [], &requirement) == errSecSuccess,
               let requirement
@@ -177,15 +178,15 @@ enum SystemSettings {
         return .other
     }
 
-    /// Whether System Settings has a window on screen, on this Space.
+    /// Whether System Settings has a real window on screen, on this Space.
     static var hasWindowOnScreen: Bool {
         guard let processIdentifier else { return false }
         return rawWindowList(.optionOnScreenOnly).contains { entry in
             guard entry[kCGWindowOwnerPID as String] as? Int32 == processIdentifier,
                   (entry[kCGWindowLayer as String] as? Int ?? 0) == 0,
-                  windowFrame(in: entry) != nil
+                  let frame = windowFrame(in: entry)
             else { return false }
-            return true
+            return frame.width >= 300 && frame.height >= 200
         }
     }
 

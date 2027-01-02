@@ -32,9 +32,29 @@ public struct SettingsList: Equatable, Sendable {
         self.admission = admission
     }
 
-    /// Whether `url` uses the System Settings URL scheme (`x-apple.systempreferences`).
+    /// Whether `url` uses a valid System Settings pane URL (`x-apple.systempreferences:<pane>[?<anchor>]`).
     public static func isValidSettingsURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == settingsURLScheme
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == settingsURLScheme,
+              components.host == nil,
+              components.user == nil,
+              components.password == nil,
+              components.port == nil
+        else { return false }
+        let path = components.path
+        let allowedPath = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !path.isEmpty,
+              !path.contains(".."),
+              path.unicodeScalars.allSatisfy({ allowedPath.contains($0) })
+        else { return false }
+        for field in [components.query, components.fragment] {
+            if let value = field,
+               value.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+                   || value.rangeOfCharacter(from: .controlCharacters) != nil {
+                return false
+            }
+        }
+        return true
     }
 
     /// Whether `settingsURL` uses the `x-apple.systempreferences` scheme.

@@ -75,9 +75,19 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
             "file:///System/Applications/Calculator.app",
             "javascript:alert(1)",
             "ssh://example.com",
+            "x-apple.systempreferences:",
+            "x-apple.systempreferences://evil.com/pane",
+            "x-apple.systempreferences:user@evil",
+            "x-apple.systempreferences:user@evil/pane",
+            "x-apple.systempreferences:com.apple.pane:80",
+            "x-apple.systempreferences:../com.apple.pane",
+            "x-apple.systempreferences:foo/bar",
+            "x-apple.systempreferences:foo%5Cbar",
+            "x-apple.systempreferences:com.apple.pane%20extra",
+            "x-apple.systempreferences:com.apple.pane?a%20b",
         ] {
             let url = URL(string: raw)!
-            #expect(!SettingsList.isValidSettingsURL(url))
+            #expect(!SettingsList.isValidSettingsURL(url), "expected reject for \(raw)")
             #expect(!SettingsList(name: "Bad", settingsURL: url, admission: .dragging).hasValidSettingsURL)
         }
     }
@@ -251,6 +261,7 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
 
     @Test func appleSignatureChecksRejectNonSystemProcessesAndBundles() {
         #expect(SystemSettings.hasValidAppleSignature(bundleURL: SystemSettings.applicationURL))
+        #expect(!SystemSettings.hasValidAppleSignature(bundleURL: URL(string: "https://example.com")!))
         #expect(!SystemSettings.hasValidAppleSignature(bundleURL: FileManager.default.temporaryDirectory))
         #expect(!SystemSettings.hasValidAppleSignature(processIdentifier: ProcessInfo.processInfo.processIdentifier))
     }
@@ -493,6 +504,63 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
         #expect(isTerminatedChecks == 2)
         #expect(sleeps == [.milliseconds(50), .milliseconds(350), .milliseconds(850)])
     }
+
+    @Test func coldStartRetriesStopIfBundleVerificationFails() async {
+        var canOpen = true
+        var opened: [URL] = []
+        let pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: { true },
+            canOpenSystemSettings: { canOpen },
+            openURL: { opened.append($0) },
+            sleep: { duration in
+                if duration == .milliseconds(350) { canOpen = false }
+            }
+        ))
+
+        #expect(pane.open(validURL))
+        for _ in 0..<40 { await Task.yield() }
+        #expect(opened == [validURL])
+    }
+
+    @Test func reentrantOpenInsideOpenURLKeepsSupersedingTask() async {
+        let secondURL = SettingsList.systemAudioRecording.settingsURL
+        var opened: [URL] = []
+        var pane: SettingsPane!
+        pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: { true },
+            canOpenSystemSettings: { true },
+            openURL: { url in
+                opened.append(url)
+                if url == self.validURL {
+                    pane.open(secondURL)
+                }
+            },
+            sleep: { _ in }
+        ))
+
+        #expect(pane.open(validURL))
+        await waitUntil { opened.count == 4 }
+        #expect(opened == [validURL, secondURL, secondURL, secondURL])
+        pane.cancel()
+        let countAfterCancel = opened.count
+        for _ in 0..<20 { await Task.yield() }
+        #expect(opened.count == countAfterCancel)
+    }
+
+    @Test func reentrantCancelInsideOpenURLReturnsFalse() {
+        var pane: SettingsPane!
+        pane = SettingsPane(dependencies: .init(
+            runningApplication: { nil },
+            hasWindowOnScreen: { true },
+            canOpenSystemSettings: { true },
+            openURL: { _ in pane.cancel() },
+            sleep: { _ in }
+        ))
+
+        #expect(!pane.open(validURL))
+    }
 }
 
 @MainActor
@@ -573,6 +641,9 @@ private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
         #expect(rearmedInterval < 0.2)
 
         flight.end()
+        #expect(flight.timer == nil)
+        // Calling depart() after end() must remain a no-op and not revive the flight.
+        flight.depart()
         #expect(flight.timer == nil)
     }
 }

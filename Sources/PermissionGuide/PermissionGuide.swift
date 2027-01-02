@@ -157,7 +157,9 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
             }
             reopenCount += 1
             hasSeenSettings = false
-            pane.open(list.settingsURL)
+            if !pane.open(list.settingsURL) {
+                close()
+            }
             return
         }
         hasSeenSettings = true
@@ -224,15 +226,19 @@ public final class PermissionGuide: NSObject, NSWindowDelegate {
         returning.noteGrant(at: time)
         returnTask?.cancel()
         returnTask = Task { [weak self] in
-            while let self, self.returning.isPending, !Task.isCancelled {
-                let focus = SettingsFocus(
-                    isSettingsFrontmost: SystemSettings.isFrontmost,
-                    isApplicationActive: NSApp.isActive
-                )
-                if self.returning.shouldReturn(at: ProcessInfo.processInfo.systemUptime, focus: focus) {
-                    NSApp.activate()
-                }
-                guard self.returning.isPending else { break }
+            while !Task.isCancelled {
+                let keepWaiting: Bool = {
+                    guard let self, self.returning.isPending else { return false }
+                    let focus = SettingsFocus(
+                        isSettingsFrontmost: SystemSettings.isFrontmost,
+                        isApplicationActive: NSApp.isActive
+                    )
+                    if self.returning.shouldReturn(at: ProcessInfo.processInfo.systemUptime, focus: focus) {
+                        NSApp.activate()
+                    }
+                    return self.returning.isPending
+                }()
+                guard keepWaiting else { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
